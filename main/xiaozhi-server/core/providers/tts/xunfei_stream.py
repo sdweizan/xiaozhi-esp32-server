@@ -9,6 +9,7 @@ import hashlib
 import asyncio
 import traceback
 import websockets
+import numpy as np
 
 from asyncio import Task
 from typing import Callable, Any
@@ -249,6 +250,10 @@ class TTSProvider(TTSProviderBase):
                 # 使用滑动窗口匹配处理跨分片的替换词
                 confirmed_texts, self._pending_prefix = self._match_stream_text(filtered_text)
                 confirmed_texts = [txt for txt in confirmed_texts if txt]
+                # 诊断日志：打印原始文本与实际发送给讯飞的分片，定位"小花狗|找工作"停顿是否来自分句
+                logger.bind(tag=TAG).info(
+                    f"[XUNFEI-TEXT] raw={text!r} filtered={filtered_text!r} segments={confirmed_texts} pending={self._pending_prefix!r}"
+                )
                 if not confirmed_texts:
                     return
 
@@ -349,6 +354,7 @@ class TTSProvider(TTSProviderBase):
 
     async def _start_monitor_tts_response(self):
         """监听TTS响应"""
+        last_audio_ts = None
         try:
             while not self.conn.stop_event.is_set():
                 try:
@@ -393,6 +399,17 @@ class TTSProvider(TTSProviderBase):
                                         self.clear_tts_text(self.conn.sentence_id)
                                     try:
                                         audio_bytes = base64.b64decode(audio_data)
+                                        # 诊断日志：打印讯飞每个音频块的 PCM 大小、峰值、与上一块的间隔
+                                        now = time.monotonic()
+                                        gap_ms = int((now - last_audio_ts) * 1000) if last_audio_ts is not None else -1
+                                        last_audio_ts = now
+                                        peak = 0
+                                        if audio_bytes:
+                                            arr = np.frombuffer(audio_bytes, dtype=np.int16)
+                                            peak = int(np.abs(arr).max()) if arr.size else 0
+                                        logger.bind(tag=TAG).info(
+                                            f"[XUNFEI-AUDIO] status={status} pcm={len(audio_bytes)}B peak={peak} gap={gap_ms}ms"
+                                        )
                                         self.opus_encoder.encode_pcm_to_opus_stream(
                                             audio_bytes, False, self.handle_opus
                                         )
