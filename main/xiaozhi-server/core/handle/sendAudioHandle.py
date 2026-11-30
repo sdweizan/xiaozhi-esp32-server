@@ -265,6 +265,12 @@ async def _do_send_audio(conn: "ConnectionHandler", opus_packet, flow_control):
     packet_index = flow_control.get("packet_count", 0)
     sequence = flow_control.get("sequence", 0)
 
+    # 语音发送日志：记录发送时刻/序号/大小，与终端 [AUDIO-IN] 对照定位卡顿
+    conn.logger.bind(tag=TAG).info(
+        "[AUDIO-SEND] t={}ms seq={} size={}",
+        int(time.monotonic() * 1000), sequence, len(opus_packet),
+    )
+
     if conn.conn_from_mqtt_gateway:
         # 计算时间戳（基于播放位置）
         start_time = time.time()
