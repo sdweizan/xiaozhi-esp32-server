@@ -77,8 +77,12 @@ def _find_best_match(potential_song, music_files):
 
 def get_music_files(music_dir, music_ext):
     music_dir = Path(music_dir)
-    music_files = []
-    music_file_names = []
+    # 同名歌曲优先用 .p3（预编码 opus，运行时零解码开销）。
+    # mp3/wav 需 ffmpeg 整文件解码 + 逐帧编码，会长时间抢占 GIL 饿死 asyncio
+    # 事件循环，导致收 TTS 音频的协程停摆（音频卡顿/静音）。
+    # 启动转码（core/utils/p3_transcoder.py）生成 .p3 后即可命中。
+    preference = {".p3": 0, ".wav": 1, ".mp3": 2}
+    best = {}  # 不含扩展名的相对路径 -> (优先级, 相对路径)
     for file in music_dir.rglob("*"):
         # 判断是否是文件
         if file.is_file():
@@ -86,11 +90,13 @@ def get_music_files(music_dir, music_ext):
             ext = file.suffix.lower()
             # 判断扩展名是否在列表中
             if ext in music_ext:
-                # 添加相对路径
-                music_files.append(str(file.relative_to(music_dir)))
-                music_file_names.append(
-                    os.path.splitext(str(file.relative_to(music_dir)))[0]
-                )
+                rel = str(file.relative_to(music_dir))
+                stem = os.path.splitext(rel)[0]
+                rank = preference.get(ext, 9)
+                if stem not in best or rank < best[stem][0]:
+                    best[stem] = (rank, rel)
+    music_files = [rel for _, rel in sorted(best.values(), key=lambda item: item[1])]
+    music_file_names = [os.path.splitext(rel)[0] for rel in music_files]
     return music_files, music_file_names
 
 
