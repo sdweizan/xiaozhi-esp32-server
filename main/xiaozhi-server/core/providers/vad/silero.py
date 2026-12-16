@@ -107,9 +107,14 @@ class VADProvider(VADProviderBase):
                     stop_duration = time.time() * 1000 - conn.vad_last_voice_time
                     if stop_duration >= self.silence_threshold_ms:
                         conn.client_voice_stop = True
+                        # 性能打点：VAD 确认静音（判定说完）时刻，每次重新静音后取首次达成时刻
+                        if getattr(conn, "_vad_stop_ts", None) is None:
+                            conn._vad_stop_ts = time.monotonic()
                 if client_have_voice:
                     conn.client_have_voice = True
                     conn.vad_last_voice_time = time.time() * 1000
+                    # 再次检测到有效语音，清除上一次静音确认时刻（句中停顿后继续说话）
+                    conn._vad_stop_ts = None
 
             return client_have_voice
         except Exception as e:

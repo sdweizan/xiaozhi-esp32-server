@@ -60,6 +60,20 @@ class ASRProviderBase(ABC):
 
     # 接收音频
     async def receive_audio(self, conn: "ConnectionHandler", pcm_frame, audio_have_voice):
+        # 性能打点：首个有效音频帧进入识别（自动模式为检测到语音，手动模式为首帧）
+        if (
+            conn.client_listen_mode == "manual" or audio_have_voice
+        ) and not getattr(conn, "_asr_start_ts", None):
+            conn._track_id = uuid.uuid4().hex[:8]
+            conn._asr_start_ts = time.monotonic()
+            conn._speech_end_ts = conn._asr_start_ts
+            conn._vad_stop_ts = None
+            logger.bind(tag=TAG).info(f"[trackId:{conn._track_id}] ASR识别开始")
+
+        # 性能打点：持续刷新最后一帧有效语音时刻（用户说完的近似时刻）
+        if audio_have_voice:
+            conn._speech_end_ts = time.monotonic()
+
         if conn.client_listen_mode == "manual":
             # 手动模式：缓存音频用于ASR识别
             conn.asr_audio.append(pcm_frame)
@@ -156,6 +170,26 @@ class ASRProviderBase(ABC):
                 enhanced_text = self._build_enhanced_text(raw_text, speaker_name)
                 content_for_length_check = raw_text
 
+            # 性能打点：ASR识别结束
+            asr_start_ts = getattr(conn, "_asr_start_ts", None)
+            if asr_start_ts:
+                conn._asr_start_ts = None
+                conn._asr_end_ts = time.monotonic()
+                asr_cost_ms = (conn._asr_end_ts - asr_start_ts) * 1000
+                conn._asr_cost_ms = asr_cost_ms
+                # 保存本轮 ASR 时间戳快照，供后续按 sentence_id 关联（避免下一轮开始识别时覆盖）
+                conn._last_asr_perf = {
+                    "track_id": getattr(conn, "_track_id", ""),
+                    "speech_end_ts": getattr(conn, "_speech_end_ts", None),
+                    "vad_stop_ts": getattr(conn, "_vad_stop_ts", None),
+                    "asr_end_ts": conn._asr_end_ts,
+                    "asr_cost_ms": asr_cost_ms,
+                }
+                logger.bind(tag=TAG).info(
+                    f"[trackId:{getattr(conn, '_track_id', '')}] ASR识别结束 "
+                    f"cost={asr_cost_ms:.0f}ms"
+                )
+
             # 性能监控
             total_time = time.monotonic() - total_start_time
             logger.bind(tag=TAG).debug(f"总处理耗时: {total_time:.3f}s")
@@ -165,6 +199,7 @@ class ASRProviderBase(ABC):
             self.stop_ws_connection()
 
             if text_len > 0:
+                conn._turn_ready = True
                 # 本轮声纹身份快照，随调用链供 MCP 接入点工具使用
                 speaker = (
                     voiceprint_result
@@ -176,6 +211,7 @@ class ASRProviderBase(ABC):
                 # 使用自定义模块进行上报
                 await startToChat(conn, enhanced_text, speaker=speaker)
         except Exception as e:
+            conn._asr_start_ts = None
             logger.bind(tag=TAG).error(f"处理语音停止失败: {e}")
             import traceback
 
