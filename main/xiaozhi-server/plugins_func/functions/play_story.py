@@ -105,8 +105,12 @@ def _find_best_match(potential_story, story_files):
 
 def get_story_files(story_dir, story_ext):
     story_dir = Path(story_dir)
-    story_files = []
-    story_file_names = []
+    # 同名故事优先用 .p3（预编码 opus，运行时零解码开销）。
+    # mp3/wav 需 ffmpeg 整文件解码 + 逐帧编码，会长时间持有 GIL 饿死 asyncio
+    # 事件循环，导致收 TTS 音频的协程停摆（实测 2277ms 停顿 → 终端卡顿）。
+    # 用 tools/convert_story_to_p3.py 预转换后即可命中 .p3。
+    preference = {".p3": 0, ".wav": 1, ".mp3": 2}
+    best = {}  # 不含扩展名的相对路径 -> (优先级, 相对路径)
     for file in story_dir.rglob("*"):
         # 判断是否是文件
         if file.is_file():
@@ -115,10 +119,14 @@ def get_story_files(story_dir, story_ext):
             # 判断扩展名是否在列表中
             if ext in story_ext:
                 # 添加相对路径
-                story_files.append(str(file.relative_to(story_dir)))
-                story_file_names.append(
-                    os.path.splitext(str(file.relative_to(story_dir)))[0]
-                )
+                rel = str(file.relative_to(story_dir))
+                stem = os.path.splitext(rel)[0]
+                rank = preference.get(ext, 9)
+                if stem not in best or rank < best[stem][0]:
+                    best[stem] = (rank, rel)
+
+    story_files = [rel for _, rel in sorted(best.values(), key=lambda item: item[1])]
+    story_file_names = [os.path.splitext(rel)[0] for rel in story_files]
     return story_files, story_file_names
 
 

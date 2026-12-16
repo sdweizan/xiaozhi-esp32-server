@@ -1,4 +1,5 @@
 import sys
+import os
 import uuid
 import signal
 import asyncio
@@ -10,6 +11,7 @@ from core.http_server import SimpleHttpServer
 from core.websocket_server import WebSocketServer
 from core.utils.util import check_ffmpeg_installed
 from core.utils.gc_manager import get_gc_manager
+from core.utils.p3_transcoder import start_background_transcode
 from core.handle.helloHandle import preheat_wakeup_audio_cache
 
 TAG = __name__
@@ -61,6 +63,12 @@ async def main():
             auth_key = str(uuid.uuid4().hex)
     
     config["server"]["auth_key"] = auth_key
+
+    # 启动后自动把故事/音乐目录里缺失 .p3 的 mp3/wav 离线转码为 .p3（后台线程，幂等，不阻塞启动）
+    plugins = config.get("plugins", {}) or {}
+    story_dir = os.path.abspath((plugins.get("play_story") or {}).get("story_dir", "./story"))
+    music_dir = os.path.abspath((plugins.get("play_music") or {}).get("music_dir", "./music"))
+    start_background_transcode([story_dir, music_dir])
 
     # 添加 stdin 监控任务
     stdin_task = asyncio.create_task(monitor_stdin())
