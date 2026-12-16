@@ -1,7 +1,6 @@
 import os
 import re
 import math
-import time
 import uuid
 import queue
 import asyncio
@@ -191,7 +190,7 @@ class TTSProviderBase(ABC):
             except Exception as e:
                 logger.bind(tag=TAG).error(f"Failed to generate TTS file: {e}")
                 return None
-    
+
     def to_tts(self, text):
         # 保留原始文本用于日志/显示
         original_text = text
@@ -305,24 +304,6 @@ class TTSProviderBase(ABC):
 
     async def open_audio_channels(self, conn):
         self.conn = conn
-
-        # 性能打点：统一包装所有 TTS Provider 的合成入口，记录首个分段进入合成的时刻
-        if not getattr(self, "_perf_text_to_speak_wrapped", False):
-            _orig_text_to_speak = self.text_to_speak
-
-            async def _perf_text_to_speak(text, *args, **kwargs):
-                now = time.monotonic()
-                if getattr(self.conn, "_tts_synth_start_ts", None) is None:
-                    self.conn._tts_synth_start_ts = now
-                perf = (getattr(self.conn, "_perf_turns", None) or {}).get(
-                    getattr(self.conn, "sentence_id", None)
-                )
-                if perf is not None and perf.get("tts_synth_start_ts") is None:
-                    perf["tts_synth_start_ts"] = now
-                return await _orig_text_to_speak(text, *args, **kwargs)
-
-            self.text_to_speak = _perf_text_to_speak
-            self._perf_text_to_speak_wrapped = True
 
         # 根据conn的sample_rate创建编码器，如果子类已经创建则不覆盖（IndexTTS接口返回为24kHZ-待重采样处理）
         if not hasattr(self, 'opus_encoder') or self.opus_encoder is None:
@@ -740,7 +721,6 @@ class TTSProviderBase(ABC):
     def reset_stream_state(self):
         """重置流式处理状态，用于会话开始时清理残留状态"""
         self._pending_prefix = ""
-        self.tts_audio_first_sentence = True
         # 清理编码器中未满一帧的PCM残留
         if getattr(self, "opus_encoder", None):
             self.opus_encoder.reset_state()
