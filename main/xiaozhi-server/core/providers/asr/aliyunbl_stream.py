@@ -196,7 +196,7 @@ class ASRProvider(ASRProviderBase):
                         is_final = sentence_end and end_time is not None
 
                         if is_final:
-                            logger.bind(tag=TAG).info(f"识别到文本: {text}")
+                            logger.bind(tag=TAG).debug(f"识别到文本: {text}")
 
                             # 手动模式下累积识别结果
                             if conn.client_listen_mode == "manual":
@@ -294,7 +294,7 @@ class ASRProvider(ASRProviderBase):
                 await asyncio.sleep(0.1)
 
                 logger.bind(tag=TAG).debug("正在关闭WebSocket连接")
-                await asyncio.wait_for(self.asr_ws.close(), timeout=2.0)
+                await asyncio.wait_for(self.asr_ws.close(), timeout=5.0)
                 logger.bind(tag=TAG).debug("WebSocket连接已关闭")
             except Exception as e:
                 logger.bind(tag=TAG).error(f"关闭WebSocket连接失败: {e}")
