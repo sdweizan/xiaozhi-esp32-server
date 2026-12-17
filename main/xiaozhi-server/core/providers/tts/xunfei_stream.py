@@ -110,7 +110,7 @@ class TTSProvider(TTSProviderBase):
 
         stop_split = config.get("stop_split", "0")
         self.stop_split = int(stop_split) if stop_split else 0
-    
+
         remain = config.get("remain", "0")
         self.remain = int(remain) if remain else 0
 
@@ -252,8 +252,8 @@ class TTSProvider(TTSProviderBase):
                 if not confirmed_texts:
                     return
 
-                # 有文本时才开启会话
-                if not self.activate_session:
+                # 有文本时才开启会话（activate_session 与实际连接可能因打断失效，需同时校验 ws）
+                if not self.activate_session or not self.ws:
                     await self.start_session(self.conn.sentence_id)
 
                 # 发送每个确定的文本片段
@@ -420,6 +420,10 @@ class TTSProvider(TTSProviderBase):
 
         # 监听任务退出时关闭连接并清理引用
         finally:
+            logger.bind(tag=TAG).info(
+                f"TTS监听线程退出"
+            )
+            self.activate_session = False
             if self.ws:
                 try:
                     await self.ws.close()

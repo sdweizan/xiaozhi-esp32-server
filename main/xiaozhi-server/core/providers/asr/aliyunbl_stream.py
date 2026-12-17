@@ -294,7 +294,7 @@ class ASRProvider(ASRProviderBase):
                 await asyncio.sleep(0.1)
 
                 logger.bind(tag=TAG).debug("正在关闭WebSocket连接")
-                await asyncio.wait_for(self.asr_ws.close(), timeout=2.0)
+                await asyncio.wait_for(self.asr_ws.close(), timeout=5.0)
                 logger.bind(tag=TAG).debug("WebSocket连接已关闭")
             except Exception as e:
                 logger.bind(tag=TAG).error(f"关闭WebSocket连接失败: {e}")
