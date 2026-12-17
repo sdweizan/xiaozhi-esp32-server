@@ -128,8 +128,6 @@ class ConnectionHandler:
         # 添加上报线程池
         self.report_queue = queue.Queue()
         self.report_thread = None
-        # 性能打点：按 sentence_id 保存每轮时间戳快照，避免下一轮 ASR 开始识别时覆盖旧轮数据
-        self._perf_turns = {}
         # 未来可以通过修改此处，调节asr的上报和tts的上报，目前默认都开启
         self.report_asr_enable = self.read_config_from_api
         self.report_tts_enable = self.read_config_from_api
@@ -1070,43 +1068,6 @@ class ConnectionHandler:
         if depth == 0:
             current_sentence_id = str(uuid.uuid4().hex)
             self.sentence_id = current_sentence_id  # 更新共享属性
-
-            # 性能打点：按 sentence_id 保存本轮时间戳快照（下一轮 ASR 开始识别不会覆盖旧轮）
-            if getattr(self, "_turn_ready", False):
-                self._turn_ready = False
-                asr_perf = getattr(self, "_last_asr_perf", None) or {}
-                perf_track_id = asr_perf.get("track_id") or getattr(self, "_track_id", "")
-                perf_snapshot = {
-                    "track_id": perf_track_id,
-                    "speech_end_ts": asr_perf.get("speech_end_ts", getattr(self, "_speech_end_ts", None)),
-                    "vad_stop_ts": asr_perf.get("vad_stop_ts", getattr(self, "_vad_stop_ts", None)),
-                    "asr_end_ts": asr_perf.get("asr_end_ts", getattr(self, "_asr_end_ts", None)),
-                    "asr_cost_ms": asr_perf.get("asr_cost_ms", getattr(self, "_asr_cost_ms", None)),
-                }
-            else:
-                perf_track_id = uuid.uuid4().hex[:8]
-                self._track_id = perf_track_id
-                self._speech_end_ts = None
-                self._vad_stop_ts = None
-                self._asr_end_ts = None
-                self._asr_cost_ms = None
-                perf_snapshot = {
-                    "track_id": perf_track_id,
-                    "speech_end_ts": None,
-                    "vad_stop_ts": None,
-                    "asr_end_ts": None,
-                    "asr_cost_ms": None,
-                }
-            perf_snapshot.update({
-                "llm_start_ts": None,
-                "llm_first_ts": None,
-            })
-            self._perf_turns[current_sentence_id] = perf_snapshot
-
-            self._llm_start_ts = None
-            self._llm_first_ts = None
-            self._llm_end_ts = None
-            self._tts_synth_start_ts = None
             self.dialogue.put(Message(role="user", content=query))
             self.tts.tts_text_queue.put(
                 TTSMessageDTO(
@@ -1152,27 +1113,6 @@ class ConnectionHandler:
 
         response_message = []
 
-        # 性能打点：LLM 请求耗时（与当前句子的耗时快照绑定）
-        perf = self._perf_turns.get(current_sentence_id) if depth == 0 else None
-        track_id = (perf.get("track_id") if perf else None) or getattr(self, "_track_id", "")
-        llm_start_ts = None
-        llm_first_ts = None
-
-        def _log_llm_done(aborted=False):
-            if depth != 0 or llm_start_ts is None:
-                return
-            self._llm_end_ts = time.monotonic()
-            total_ms = (self._llm_end_ts - llm_start_ts) * 1000
-            ttft = (
-                f"{(llm_first_ts - llm_start_ts) * 1000:.0f}ms"
-                if llm_first_ts is not None
-                else "NA"
-            )
-            self.logger.bind(tag=TAG).info(
-                f"[trackId:{track_id}] LLM请求结束 "
-                f"total={total_ms:.0f}ms ttft={ttft} aborted={aborted}"
-            )
-
         try:
             # 使用带记忆的对话
             memory_str = None
@@ -1203,12 +1143,6 @@ class ConnectionHandler:
                 self.system_introduced_speakers.add(cs)
                 speaker_for_system = cs
 
-            if depth == 0:
-                self._llm_start_ts = llm_start_ts = time.monotonic()
-                if perf is not None:
-                    perf["llm_start_ts"] = llm_start_ts
-                self.logger.bind(tag=TAG).info(f"[trackId:{track_id}] LLM请求开始")
-
             if self.intent_type == "function_call" and functions is not None:
                 # 使用支持functions的streaming接口
                 llm_responses = self.llm.response_with_functions(
@@ -1227,7 +1161,6 @@ class ConnectionHandler:
                 )
         except Exception as e:
             self.logger.bind(tag=TAG).error(f"LLM 处理出错 {query}: {e}")
-            _log_llm_done(aborted=True)
             return None
 
         # 处理流式响应
@@ -1282,22 +1215,6 @@ class ConnectionHandler:
                 else:
                     content = response
 
-                # 性能打点：LLM 首字返回（TTFT）
-                if (
-                    depth == 0
-                    and llm_first_ts is None
-                    and content is not None
-                    and content.strip()
-                ):
-                    llm_first_ts = time.monotonic()
-                    self._llm_first_ts = llm_first_ts
-                    if perf is not None:
-                        perf["llm_first_ts"] = llm_first_ts
-                    self.logger.bind(tag=TAG).info(
-                        f"[trackId:{track_id}] LLM首字返回 "
-                        f"ttft={(llm_first_ts - llm_start_ts) * 1000:.0f}ms"
-                    )
-
                 # 在llm回复中获取情绪表情，一轮对话只在开头获取一次
                 if emotion_flag and content is not None and content.strip():
                     if (self.features or {}).get("emoji", True):
@@ -1336,9 +1253,7 @@ class ConnectionHandler:
                         content_type=ContentType.ACTION,
                     )
                 )
-            _log_llm_done(aborted=True)
             return
-        _log_llm_done(aborted=self.client_abort)
         # 处理function call
         if tool_call_flag:
             bHasError = False
